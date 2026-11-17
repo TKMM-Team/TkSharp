@@ -48,7 +48,7 @@ public sealed class TkResourceSizeCollector
         output.Write(compressedData[..compressedSize]);
     }
 
-    public void Collect(int fileSize, string path, in Span<byte> data, uint resourceSizeOverride = 0)
+    public void Collect(int fileSizeCompressed, int fileSizeDecompressed, string path, in Span<byte> data, uint resourceSizeOverride = 0)
     {
         var canonical = GetResourceName(path);
         var extension = GetResourceExtension(path);
@@ -64,10 +64,11 @@ public sealed class TkResourceSizeCollector
             }
         }
         
-        fileSize += fileSize.AlignUp(0x20);
+        fileSizeCompressed += fileSizeCompressed.AlignUp(0x20);
+        fileSizeDecompressed += fileSizeDecompressed.AlignUp(0x20);
         
         var size = resourceSizeOverride == 0
-            ? GetResourceSize((uint)fileSize, canonical, extension, data)
+            ? GetResourceSize((uint)fileSizeCompressed, (uint)fileSizeDecompressed, path, canonical, extension, data)
             : resourceSizeOverride;
 
         if (_result.OverflowTable.ContainsKey(canonical)) {
@@ -107,8 +108,12 @@ public sealed class TkResourceSizeCollector
     }
 
     [Pure]
-    private static uint GetResourceSize(uint size, ReadOnlySpan<char> canonical, ReadOnlySpan<char> extension, Span<byte> data)
+    private static uint GetResourceSize(uint sizeCompressed, uint size, string path, ReadOnlySpan<char> canonical, ReadOnlySpan<char> extension, Span<byte> data)
     {
+        if (path.EndsWith(".ta.zs")) {
+            return sizeCompressed + sizeCompressed.AlignUp(0x100U);
+        }
+        
         return canonical switch {
             "Event/EventFlow/Dm_ED_0004.bfevfl" => size + 0x1E0,
             "Effect/static.Nin_NX_NVN.esetb.byml" => size + 0x1000,

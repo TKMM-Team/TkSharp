@@ -52,7 +52,7 @@ public sealed class TkPackFileCollector(TkMerger merger, TkResourceSizeCollector
             if (entry.IsStreamedData() && entry.Data is MemoryStream msData) {
                 var buffer = msData.GetSpan();
                 sarc[name] = buffer;
-                resourceSizeCollector.Collect(buffer.Count, name, buffer, entry.Changelog.RuntimeResourceSizeOverride);
+                resourceSizeCollector.Collect(buffer.Count, buffer.Count, name, buffer, entry.Changelog.RuntimeResourceSizeOverride);
                 continue;
             }
 
@@ -66,7 +66,8 @@ public sealed class TkPackFileCollector(TkMerger merger, TkResourceSizeCollector
                 }
             }
 
-            resourceSizeCollector.Collect(sarc[name].Count, name, sarc[name], entry.Changelog.RuntimeResourceSizeOverride);
+            var targetEntry = sarc[name];
+            resourceSizeCollector.Collect(targetEntry.Count, targetEntry.Count, name, sarc[name], entry.Changelog.RuntimeResourceSizeOverride);
         }
 
         if (key.ArchiveCanonical == AI_GLOBAL_PACK_CANONICAL) {

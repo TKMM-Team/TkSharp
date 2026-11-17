@@ -354,10 +354,10 @@ public sealed class TkMerger
         using var output = _output.OpenWrite(Path.Combine("romfs", relativePath));
 
         if (!TkResourceSizeCollector.RequiresDataForCalculation(relativePath)) {
-            var size = TkZstd.IsCompressed(input)
+            var decompressedSize = TkZstd.IsCompressed(input)
                 ? TkZstd.GetDecompressedSize(input)
                 : (int)input.Length;
-            _resourceSizeCollector.Collect(size, relativePath, [], changelog.RuntimeResourceSizeOverride);
+            _resourceSizeCollector.Collect((int)input.Length, decompressedSize, relativePath, [], changelog.RuntimeResourceSizeOverride);
             input.CopyTo(output);
             input.Dispose();
             return;
@@ -367,7 +367,7 @@ public sealed class TkMerger
         var raw = buffer.Span;
 
         if (!TkZstd.IsCompressed(raw)) {
-            _resourceSizeCollector.Collect(raw.Length, relativePath, raw, changelog.RuntimeResourceSizeOverride);
+            _resourceSizeCollector.Collect(raw.Length, raw.Length, relativePath, raw, changelog.RuntimeResourceSizeOverride);
             output.Write(raw);
             input.Dispose();
             return;
@@ -376,7 +376,7 @@ public sealed class TkMerger
         using var decompressed = SpanOwner<byte>.Allocate(TkZstd.GetDecompressedSize(raw));
         var data = decompressed.Span;
         _rom.Zstd.Decompress(raw, data);
-        _resourceSizeCollector.Collect(data.Length, relativePath, data, changelog.RuntimeResourceSizeOverride);
+        _resourceSizeCollector.Collect(raw.Length, data.Length, relativePath, data, changelog.RuntimeResourceSizeOverride);
         output.Write(raw);
         input.Dispose();
     }
@@ -406,7 +406,6 @@ public sealed class TkMerger
         TkFileAttributes entryFileAttributes, int zsDictionaryId, uint resourceSizeOverride = 0)
     {
         var buffer = input.GetSpan();
-        _resourceSizeCollector.Collect(buffer.Count, relativePath, buffer, resourceSizeOverride);
 
         if (TkAiHeapDefPatcher.IsHeapDefRelativePath(_rom, relativePath)) {
             MergedHeapDef = buffer.ToArray();
@@ -420,9 +419,11 @@ public sealed class TkMerger
             var result = compressed.Span;
             var compressedSize = _rom.Zstd.Compress(buffer, result, zsDictionaryId);
             output.Write(result[..compressedSize]);
+            _resourceSizeCollector.Collect(compressedSize, buffer.Count, relativePath, buffer, resourceSizeOverride);
             return;
         }
 
+        _resourceSizeCollector.Collect(buffer.Count, buffer.Count, relativePath, buffer, resourceSizeOverride);
         output.Write(buffer);
     }
 
