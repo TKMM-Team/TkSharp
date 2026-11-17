@@ -8,9 +8,10 @@ using TkSharp.Core.Extensions;
 using TkSharp.Core.IO.Buffers;
 using TkSharp.Core.Models;
 using TkSharp.Merging.Mergers;
+using TkSharp.Merging.Models;
 using TkSharp.Merging.PackFile;
 using TkSharp.Merging.ResourceSizeTable;
-using MergeTarget = (TkSharp.Core.Models.TkChangelogEntry Changelog, LanguageExt.Either<(TkSharp.Merging.ITkMerger Merger, System.IO.Stream[] Streams, TkSharp.Core.Models.ChangelogEntryType[] Types), System.IO.Stream> Target);
+using MergeTarget = (TkSharp.Core.Models.TkChangelogEntry Changelog, LanguageExt.Either<(TkSharp.Merging.ITkMerger Merger, TkSharp.Merging.Models.TkFile[] Streams, TkSharp.Core.Models.ChangelogEntryType[] Types), TkSharp.Merging.Models.TkFile> Target);
 
 namespace TkSharp.Merging;
 
@@ -76,7 +77,7 @@ public sealed class TkMerger
             if (_packFileCollector.AiGlobalFileCount is { } aiGlobalFileCount) {
                 TkAiHeapDefPatcher.Apply(this, _rom, aiGlobalFileCount);
             }
-            
+
             _resourceSizeCollector.Write();
         }, ct);
     }
@@ -98,8 +99,8 @@ public sealed class TkMerger
 
         MergeMals(tkChangelogs);
 
-        foreach ((var changelog, Either<(ITkMerger, Stream[], ChangelogEntryType[]), Stream> target) in GetTargets(tkChangelogs)) {
-            MergeTarget(changelog, target);
+        foreach ((var entry, Either<(ITkMerger, TkFile[], ChangelogEntryType[]), TkFile> target) in GetTargets(tkChangelogs)) {
+            MergeTarget(entry, target);
         }
 
         _packFileCollector.Write();
@@ -111,13 +112,13 @@ public sealed class TkMerger
         _resourceSizeCollector.Write();
     }
 
-    private void MergeTarget(TkChangelogEntry changelog, Either<(ITkMerger, Stream[], ChangelogEntryType[]), Stream> target)
+    private void MergeTarget(TkChangelogEntry changelog, Either<(ITkMerger, TkFile[], ChangelogEntryType[]), TkFile> target)
     {
         var relativeFilePath = changelog.RuntimeArchiveCanonicals.Count > 0
             ? _rom.CanonicalToRelativePath(changelog.Canonical, TkFileAttributes.None)
             : _rom.CanonicalToRelativePath(changelog.Canonical, changelog.Attributes);
 
-        if (target.Case is (ITkMerger _, Stream[] { Length: 0 }, _) or null) {
+        if (target.Case is (ITkMerger _, string[] { Length: 0 }, _) or null) {
             if (_rom.GetVanilla(relativeFilePath, out var isFoundMissing) is { IsEmpty: false } vanilla) {
                 CopyVanillaPlaceholderToOutput(vanilla, changelog);
                 vanilla.Dispose();
@@ -135,7 +136,7 @@ public sealed class TkMerger
         var result = MergeResult.Default;
 
         switch (target.Case) {
-            case (ITkMerger merger, Stream[] { Length: > 1 } streams, ChangelogEntryType[] types): {
+            case (ITkMerger merger, TkFile[] { Length: > 1 } files, ChangelogEntryType[] types): {
                 // TODO: It would be more efficient to avoid
                 // GetVanilla on nested files. Checking loaded
                 // pack files first would be optimal. 
@@ -150,22 +151,22 @@ public sealed class TkMerger
                     }
 
                     changelog.RuntimeResourceSizeOverride = 0;
-                    MergeCustomTarget(merger, streams, types, changelog, output, _rom.GameVersion);
+                    MergeCustomTarget(merger, files, types, changelog, output, _rom.GameVersion);
                     break;
                 }
 
-                using var inputs = RentedBuffers<byte>.Allocate(streams, disposeStreams: true);
+                var sources = files.Select(x => x.Source.OpenRead(x.FilePath)).ToArray();
+                using var inputs = RentedBuffers<byte>.Allocate(sources, disposeStreams: true);
                 if (merger is not BfresMcMerger) {
                     changelog.RuntimeResourceSizeOverride = 0;
                 }
 
                 result = merger.Merge(changelog, inputs, vanilla.Segment, output);
                 break;
-
             }
-            case (ITkMerger merger, Stream[] { Length: 1 } streams, ChangelogEntryType[]): {
+            case (ITkMerger merger, TkFile[] { Length: 1 } streams, ChangelogEntryType[]): {
                 using var vanilla = _rom.GetVanilla(relativeFilePath, out var isFoundMissing);
-                var single = streams[0];
+                var file = streams[0];
 
                 if (vanilla.IsEmpty && merger is not BfresMcMerger) {
                     if (isFoundMissing && changelog.Type is ChangelogEntryType.Changelog) {
@@ -175,22 +176,22 @@ public sealed class TkMerger
                         return;
                     }
 
-                    CopyToOutput(single, relativeFilePath, changelog);
+                    CopyToOutput(file, relativeFilePath, changelog);
                     return;
                 }
-                
-                using var input = RentedBuffer<byte>.Allocate(single);
+
+                using var src = file.Source.OpenRead(file.FilePath);
+                using var input = RentedBuffer<byte>.Allocate(src);
                 if (merger is not BfresMcMerger) {
                     changelog.RuntimeResourceSizeOverride = 0;
                 }
 
                 result = merger.MergeSingle(changelog, input.Segment, vanilla.Segment, output);
-                single.Dispose();
                 break;
             }
-            case Stream copy:
+            case TkFile copy:
                 CopyToOutput(copy, relativeFilePath, changelog);
-                return;       
+                return;
         }
 
         if (result is MergeResult.DelayWrite) {
@@ -286,29 +287,31 @@ public sealed class TkMerger
         }
     }
 
-    private void MergeCustomTarget(ITkMerger merger, Stream[] streams, ChangelogEntryType[] types,
+    private void MergeCustomTarget(ITkMerger merger, TkFile[] files, ChangelogEntryType[] types,
         TkChangelogEntry changelog, Stream output, int gameVersion)
     {
-        using var fakeVanilla = _rom.Zstd.Decompress(streams[0]);
-        streams[0].Dispose();
+        var fakeVanillaFile = files[0];
+        using var fakeVanillaSource = fakeVanillaFile.Source.OpenRead(fakeVanillaFile.FilePath);
+        using var fakeVanilla = _rom.Zstd.Decompress(fakeVanillaSource);
 
         if (types[0] is not ChangelogEntryType.Copy
             || types.Skip(1).All(static t => t is not ChangelogEntryType.Changelog)) {
-            MergeCustomTarget(merger, fakeVanilla.Segment, streams.AsSpan(1..), changelog, output, gameVersion);
+            MergeCustomTarget(merger, fakeVanilla.Segment, files.Skip(1), changelog, output, gameVersion);
             return;
         }
 
         List<ArraySegment<byte>> deltas = [];
         List<Stream> copyStreams = [];
-        for (var i = 1; i < streams.Length; i++) {
+        for (var i = 1; i < files.Length; i++) {
+            var file = files[i];
             if (types[i] is ChangelogEntryType.Changelog) {
-                var buffer = new byte[streams[i].Length];
-                streams[i].ReadExactly(buffer);
-                streams[i].Dispose();
+                using var stream = file.Source.OpenRead(file.FilePath);
+                var buffer = new byte[stream.Length];
+                stream.ReadExactly(buffer);
                 deltas.Add(buffer);
             }
             else {
-                copyStreams.Add(streams[i]);
+                copyStreams.Add(file.Source.OpenRead(file.FilePath));
             }
         }
 
@@ -329,11 +332,11 @@ public sealed class TkMerger
         merger.Merge(changelog, deltas, fakeVanilla.Segment, output);
     }
 
-    private static void MergeCustomTarget(ITkMerger merger, ArraySegment<byte> @base, ReadOnlySpan<Stream> targets, TkChangelogEntry changelog, Stream output, int gameVersion)
+    private static void MergeCustomTarget(ITkMerger merger, ArraySegment<byte> @base, IEnumerable<TkFile> targets, TkChangelogEntry changelog, Stream output, int gameVersion)
     {
-        using var targetsBuffer = RentedBuffers<byte>.Allocate(targets, disposeStreams: true);
+        using var targetsBuffer = RentedBuffers<byte>.Allocate([.. targets.Select(x => x.Source.OpenRead(x.FilePath))], disposeStreams: true);
         var changelogs = TkChangelogBuilder.CreateChangelogsExternal(
-            changelog.Canonical, flags: default, @base, targetsBuffer, changelog.Attributes, gameVersion 
+            changelog.Canonical, flags: default, @base, targetsBuffer, changelog.Attributes, gameVersion
         );
 
         if (changelogs.Count == 0) {
@@ -344,8 +347,10 @@ public sealed class TkMerger
         merger.Merge(changelog, changelogs, @base, output);
     }
 
-    private void CopyToOutput(Stream input, string relativePath, TkChangelogEntry changelog)
+    private void CopyToOutput(TkFile file, string relativePath, TkChangelogEntry changelog)
     {
+        using var input = file.Source.OpenRead(file.FilePath);
+
         if (changelog.RuntimeArchiveCanonicals.Count != 0) {
             _packFileCollector.Collect(changelog, input);
             return;
@@ -359,7 +364,6 @@ public sealed class TkMerger
                 : (int)input.Length;
             _resourceSizeCollector.Collect((int)input.Length, decompressedSize, relativePath, [], changelog.RuntimeResourceSizeOverride);
             input.CopyTo(output);
-            input.Dispose();
             return;
         }
 
@@ -369,7 +373,6 @@ public sealed class TkMerger
         if (!TkZstd.IsCompressed(raw)) {
             _resourceSizeCollector.Collect(raw.Length, raw.Length, relativePath, raw, changelog.RuntimeResourceSizeOverride);
             output.Write(raw);
-            input.Dispose();
             return;
         }
 
@@ -378,7 +381,6 @@ public sealed class TkMerger
         _rom.Zstd.Decompress(raw, data);
         _resourceSizeCollector.Collect(raw.Length, data.Length, relativePath, data, changelog.RuntimeResourceSizeOverride);
         output.Write(raw);
-        input.Dispose();
     }
 
     private void CopyVanillaPlaceholderToOutput(RentedBuffer<byte> input, TkChangelogEntry changelog)
@@ -457,18 +459,18 @@ public sealed class TkMerger
                 .SelectMals(locale)
                 .Select(entry => entry.Changelog.Source!.OpenRead($"romfs/{entry.MalsFile}"))
                 .ToList();
-    
+
             using var combinedBuffers = RentedBuffers<byte>.Allocate(malsStreams.ToArray(), disposeStreams: true);
-    
+
             if (combinedBuffers.Count == 0) {
                 continue;
             }
-    
+
             var canonical = $"Mals/{locale}.Product.sarc";
             const TkFileAttributes attributes = TkFileAttributes.HasZsExtension | TkFileAttributes.IsProductFile;
             TkChangelogEntry fakeEntry = new(canonical, ChangelogEntryType.Changelog, attributes, zsDictionaryId: 1);
             var relativeFilePath = _rom.CanonicalToRelativePath(canonical, attributes);
-    
+
             using var vanilla = _rom.GetVanilla(relativeFilePath);
             if (vanilla.IsEmpty) {
                 TkLog.Instance.LogWarning(
@@ -479,7 +481,7 @@ public sealed class TkMerger
 
             using MemoryStream ms = new();
             _sarcMerger.Merge(fakeEntry, combinedBuffers, vanilla.Segment, ms);
-    
+
             CopyMergedToOutput(ms, relativeFilePath, fakeEntry);
         }
     }
@@ -516,7 +518,7 @@ public sealed class TkMerger
                 Changelog: group.Key,
                 Target: (Merger: merger,
                     Streams: entries
-                        .Select(changelog => changelog.Changelog.Source!.OpenRead(GetRelativeRomFsPath(changelog.Entry)))
+                        .Select(changelog => new TkFile { FilePath = GetRelativeRomFsPath(changelog.Entry), Source = changelog.Changelog.Source! })
                         .ToArray(),
                     Types: entries.Select(changelog => changelog.Entry.Type).ToArray()
                 )
@@ -524,19 +526,18 @@ public sealed class TkMerger
         }
 
         // TODO: Proper support for mixed version usage should
-        // be implemented, however by always using the path of
-        // the last entry, we can avoid explicitly handling it
+        //  be implemented, however by always using the path of
+        //  the last entry, we can avoid explicitly handling it
         if (last.Entry is null || last.Changelog is null) {
             return (
                 Changelog: group.Key,
-                Target: Either<(ITkMerger Merger, Stream[] Streams, ChangelogEntryType[] Types), Stream>.Bottom
+                Target: Either<(ITkMerger Merger, TkFile[] Streams, ChangelogEntryType[] Types), TkFile>.Bottom
             );
         }
 
-        var relativeFilePath = GetRelativeRomFsPath(last.Entry);
         return (
             Changelog: group.Key,
-            Target: last.Changelog.Source!.OpenRead(relativeFilePath)
+            Target: new TkFile { FilePath = GetRelativeRomFsPath(last.Entry), Source = last.Changelog.Source! }
         );
     }
 
