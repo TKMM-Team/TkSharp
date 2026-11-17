@@ -54,6 +54,12 @@ public static class TkPathExtensions
             );
         }
 
+        if (file.EndsWith(".ta.zs", StringComparison.Ordinal)) {
+            fileVersion = 1;
+            attributes = TkFileAttributes.HasZsExtension;
+            return file;
+        }
+
         fileVersion = -1;
         attributes = TkFileAttributes.None;
 
