@@ -349,38 +349,40 @@ public sealed class TkMerger
 
     private void CopyToOutput(TkFile file, string relativePath, TkChangelogEntry changelog)
     {
-        using var input = file.Source.OpenRead(file.FilePath);
+        var input = file.Source.OpenRead(file.FilePath);
 
         if (changelog.RuntimeArchiveCanonicals.Count != 0) {
             _packFileCollector.Collect(changelog, input);
             return;
         }
 
-        using var output = _output.OpenWrite(Path.Combine("romfs", relativePath));
-
-        if (!TkResourceSizeCollector.RequiresDataForCalculation(relativePath)) {
-            var decompressedSize = TkZstd.IsCompressed(input)
-                ? TkZstd.GetDecompressedSize(input)
-                : (int)input.Length;
-            _resourceSizeCollector.Collect((int)input.Length, decompressedSize, relativePath, [], changelog.RuntimeResourceSizeOverride);
-            input.CopyTo(output);
-            return;
-        }
-
-        using var buffer = RentedBuffer<byte>.Allocate(input);
-        var raw = buffer.Span;
-
-        if (!TkZstd.IsCompressed(raw)) {
-            _resourceSizeCollector.Collect(raw.Length, raw.Length, relativePath, raw, changelog.RuntimeResourceSizeOverride);
+        using (input) {
+            using var output = _output.OpenWrite(Path.Combine("romfs", relativePath));
+    
+            if (!TkResourceSizeCollector.RequiresDataForCalculation(relativePath)) {
+                var decompressedSize = TkZstd.IsCompressed(input)
+                    ? TkZstd.GetDecompressedSize(input)
+                    : (int)input.Length;
+                _resourceSizeCollector.Collect((int)input.Length, decompressedSize, relativePath, [], changelog.RuntimeResourceSizeOverride);
+                input.CopyTo(output);
+                return;
+            }
+    
+            using var buffer = RentedBuffer<byte>.Allocate(input);
+            var raw = buffer.Span;
+    
+            if (!TkZstd.IsCompressed(raw)) {
+                _resourceSizeCollector.Collect(raw.Length, raw.Length, relativePath, raw, changelog.RuntimeResourceSizeOverride);
+                output.Write(raw);
+                return;
+            }
+    
+            using var decompressed = SpanOwner<byte>.Allocate(TkZstd.GetDecompressedSize(raw));
+            var data = decompressed.Span;
+            _rom.Zstd.Decompress(raw, data);
+            _resourceSizeCollector.Collect(raw.Length, data.Length, relativePath, data, changelog.RuntimeResourceSizeOverride);
             output.Write(raw);
-            return;
         }
-
-        using var decompressed = SpanOwner<byte>.Allocate(TkZstd.GetDecompressedSize(raw));
-        var data = decompressed.Span;
-        _rom.Zstd.Decompress(raw, data);
-        _resourceSizeCollector.Collect(raw.Length, data.Length, relativePath, data, changelog.RuntimeResourceSizeOverride);
-        output.Write(raw);
     }
 
     private void CopyVanillaPlaceholderToOutput(RentedBuffer<byte> input, TkChangelogEntry changelog)
