@@ -118,7 +118,7 @@ public sealed class TkMerger
             ? _rom.CanonicalToRelativePath(changelog.Canonical, TkFileAttributes.None)
             : _rom.CanonicalToRelativePath(changelog.Canonical, changelog.Attributes);
 
-        if (target.Case is (ITkMerger _, string[] { Length: 0 }, _) or null) {
+        if (target.Case is (ITkMerger _, TkFile[] { Length: 0 }, _) or null) {
             if (_rom.GetVanilla(relativeFilePath, out var isFoundMissing) is { IsEmpty: false } vanilla) {
                 CopyVanillaPlaceholderToOutput(vanilla, changelog);
                 vanilla.Dispose();
