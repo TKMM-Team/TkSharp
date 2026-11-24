@@ -65,7 +65,7 @@ public interface ITkRom : IDisposable
         }
 
     ProcessFlags:
-        if (attributes.HasFlag(TkFileAttributes.HasZsExtension)) {
+        if (attributes.HasFlag(TkFileAttributes.HasZsExtension) && !canonical.EndsWith(".zs")) {
             result += ".zs";
         }
 
