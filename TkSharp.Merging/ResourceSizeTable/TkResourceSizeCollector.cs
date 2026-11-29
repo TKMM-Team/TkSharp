@@ -188,6 +188,7 @@ public sealed class TkResourceSizeCollector
     private static unsafe string GetResourceName(ReadOnlySpan<char> path)
     {
         var size = path.Length switch {
+            > 6 when path[^6..] is ".ta.zs" => path.Length,
             > 3 when path[^3..] is ".zs" or ".mc" => path.Length - 3,
             _ => path.Length
         };
