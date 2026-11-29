@@ -111,7 +111,7 @@ public sealed class TkResourceSizeCollector
     private static uint GetResourceSize(uint sizeCompressed, uint size, string path, ReadOnlySpan<char> canonical, ReadOnlySpan<char> extension, Span<byte> data)
     {
         if (path.EndsWith(".ta.zs")) {
-            return sizeCompressed + sizeCompressed.AlignUp(0x100U);
+            return sizeCompressed + 0x100;
         }
         
         return canonical switch {
