@@ -28,6 +28,10 @@ public sealed class BfresMcProcessor(ITkRom rom)
                 return null;
             }
 
+            if (resFile.Models.Values.All(m => m.Shapes.Count == 0)) {
+                return null;
+            }
+
             var changed = BfresCleaner.RemoveUnusedMaterials(resFile);
             changed |= BfresUpdater.Apply(resFile, rom, _externalStringHashes);
 
