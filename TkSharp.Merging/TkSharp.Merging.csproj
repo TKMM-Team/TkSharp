@@ -14,7 +14,7 @@
       <PackageReference Include="Revrs" Version="2.1.1" />
       <PackageReference Include="RstbLibrary" Version="1.0.2" />
       <PackageReference Include="BfresSharp" Version="0.1.0" />
-      <PackageReference Include="BntxSharp" Version="0.1.0" />
+      <PackageReference Include="BntxSharp" Version="1.1.0" />
     </ItemGroup>
 
     <ItemGroup>
