@@ -1,4 +1,4 @@
-using BfresLibrary;
+using BfresSharp.Model;
 using Microsoft.Extensions.Logging;
 using TkSharp.Core;
 
@@ -27,7 +27,7 @@ internal static class BfresCleaner
                     continue;
                 }
 
-                var materialName = model.Materials.GetKey(i);
+                var materialName = model.Materials.Keys(i);
                 TkLog.Instance.LogInformation(
                     "The material '{MaterialName}' in model '{ModelName}' was not assigned to an object and will be removed.",
                     materialName,
