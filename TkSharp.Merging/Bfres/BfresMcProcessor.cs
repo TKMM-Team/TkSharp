@@ -9,10 +9,11 @@ public sealed class BfresMcProcessor(ITkRom rom)
 {
     private const string SHADER_STRING_CANONICAL = "Shader/ExternalBinaryString.bfres.mc";
 
-    private static readonly Lock ProcessLock = new();
     private static readonly EncoderOptions McOptions = new() { ZstdLevel = 20 };
-    private static bool _stringCacheLoaded;
-    private static ResDict<ulong>? _externalStringHashes;
+
+    private readonly Lock _processLock = new();
+    private bool _stringCacheLoaded;
+    private ResDict<ulong>? _externalStringHashes;
 
     public static bool IsTarget(in TkPath path)
         => path.Extension is ".mc"
@@ -20,7 +21,7 @@ public sealed class BfresMcProcessor(ITkRom rom)
 
     public byte[]? ProcessIfChanged(ArraySegment<byte> mcData)
     {
-        lock (ProcessLock) {
+        lock (_processLock) {
             EnsureStringCacheLoaded();
 
             if (!TryOpenResFile(mcData, out var resFile)) {
