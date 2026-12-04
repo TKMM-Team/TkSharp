@@ -1,4 +1,6 @@
-using BfresLibrary;
+using BfresSharp;
+using BfresSharp.Model;
+using McSharp;
 using TkSharp.Core;
 
 namespace TkSharp.Merging.Bfres;
@@ -7,8 +9,11 @@ public sealed class BfresMcProcessor(ITkRom rom)
 {
     private const string SHADER_STRING_CANONICAL = "Shader/ExternalBinaryString.bfres.mc";
 
-    private static readonly Lock ProcessLock = new();
-    private static bool _stringCacheLoaded;
+    private static readonly EncoderOptions McOptions = new() { ZstdLevel = 20 };
+
+    private readonly Lock _processLock = new();
+    private bool _stringCacheLoaded;
+    private ResDict<ulong>? _externalStringHashes;
 
     public static bool IsTarget(in TkPath path)
         => path.Extension is ".mc"
@@ -16,23 +21,25 @@ public sealed class BfresMcProcessor(ITkRom rom)
 
     public byte[]? ProcessIfChanged(ArraySegment<byte> mcData)
     {
-        lock (ProcessLock) {
+        lock (_processLock) {
             EnsureStringCacheLoaded();
 
             if (!TryOpenResFile(mcData, out var resFile)) {
                 return null;
             }
 
+            if (resFile.Models.Values.All(m => m.Shapes.Count == 0)) {
+                return null;
+            }
+
             var changed = BfresCleaner.RemoveUnusedMaterials(resFile);
-            changed |= BfresUpdater.Apply(resFile, rom);
+            changed |= BfresUpdater.Apply(resFile, rom, _externalStringHashes);
 
             if (!changed) {
                 return null;
             }
 
-            using var ms = new MemoryStream();
-            resFile.Save(ms);
-            return BfresMcCodec.Compress(ms.ToArray());
+            return McEncoder.Repack(mcData, BfresFile.Write(resFile), McOptions);
         }
     }
 
@@ -45,7 +52,7 @@ public sealed class BfresMcProcessor(ITkRom rom)
         using var vanilla = rom.GetVanilla(SHADER_STRING_CANONICAL, out _);
 
         if (!vanilla.IsEmpty) {
-            _ = new ResFile(new MemoryStream(BfresMcCodec.Decompress(vanilla.Segment)));
+            _externalStringHashes = BfresFile.Read(vanilla.Segment).ExternalStringHashes;
         }
 
         _stringCacheLoaded = true;
@@ -54,7 +61,7 @@ public sealed class BfresMcProcessor(ITkRom rom)
     private static bool TryOpenResFile(ArraySegment<byte> mcData, out ResFile resFile)
     {
         try {
-            resFile = new ResFile(new MemoryStream(BfresMcCodec.Decompress(mcData)));
+            resFile = BfresFile.Read(mcData);
             return true;
         }
         catch {
