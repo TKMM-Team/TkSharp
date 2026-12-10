@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
-using BfresLibrary;
+using BfresSharp.Model;
+using BfresSharp.Model.Material;
 using Microsoft.Extensions.Logging;
 using TkSharp.Core;
 using TkSharp.Core.Extensions;
@@ -18,13 +19,13 @@ internal static class BfresUpdater
 
     private static readonly Dictionary<string, List<Dictionary<int, long>>> MaterialDiff = LoadMaterialDiff();
 
-    public static bool Apply(ResFile resFile, ITkRom rom)
+    public static bool Apply(ResFile resFile, ITkRom rom, ResDict<ulong>? externalStringHashes = null)
     {
         return TryGetShaderProductVersion(rom, out var userVersion)
-               && ApplyMaterialDiff(resFile, userVersion);
+               && ApplyMaterialDiff(resFile, userVersion, externalStringHashes);
     }
 
-    private static bool ApplyMaterialDiff(ResFile resFile, int userVersion)
+    private static bool ApplyMaterialDiff(ResFile resFile, int userVersion, ResDict<ulong>? externalStringHashes)
     {
         var changed = false;
 
@@ -39,7 +40,7 @@ internal static class BfresUpdater
                 }
 
                 foreach (var optionName in ExpressionOptions) {
-                    if (!TryApplyOption(mat, model, optionName, userVersion)) {
+                    if (!TryApplyOption(mat, model, optionName, userVersion, externalStringHashes)) {
                         continue;
                     }
 
@@ -51,13 +52,13 @@ internal static class BfresUpdater
         return changed;
     }
 
-    private static bool TryApplyOption(Material mat, Model model, string optionName, int userVersion)
+    private static bool TryApplyOption(Material mat, ResModel model, string optionName, int userVersion, ResDict<ulong>? externalStringHashes)
     {
-        if (FindOption(mat, optionName) is not { } option) {
+        if (FindOptionKey(mat, optionName, externalStringHashes) is not { } optionKey) {
             return false;
         }
 
-        if (!TryParseOptionString(option.String, out var current)) {
+        if (!TryParseOptionString(mat.ShaderAssign.ShaderOptions[optionKey], out var current)) {
             return false;
         }
 
@@ -80,7 +81,7 @@ internal static class BfresUpdater
             userVersion > sourceVersion ? "updated" : "downgraded",
             userVersion);
 
-        option.String = next.ToString(CultureInfo.InvariantCulture);
+        mat.ShaderAssign.ShaderOptions[optionKey] = next.ToString(CultureInfo.InvariantCulture);
         return true;
     }
 
@@ -95,17 +96,23 @@ internal static class BfresUpdater
         return version >= 0;
     }
 
-    private static ResString? FindOption(Material mat, string optionName)
+    private static string? FindOptionKey(Material mat, string optionName, ResDict<ulong>? externalStringHashes)
     {
-        var opts = mat.ShaderAssign?.ShaderOptions;
+        var opts = mat.ShaderAssign.ShaderOptions;
 
         if (opts is not { Count: > 0 }) {
             return null;
         }
 
-        foreach (var kv in opts) {
-            if (string.Equals(kv.Key, optionName, StringComparison.OrdinalIgnoreCase)) {
-                return kv.Value;
+        ulong? targetHash = externalStringHashes is not null && externalStringHashes.TryGetValue(optionName, out var h)
+            ? h
+            : null;
+
+        for (var i = 0; i < opts.Count; i++) {
+            var key = opts.Keys[i];
+            if (string.Equals(key, optionName, StringComparison.OrdinalIgnoreCase)
+                || (targetHash.HasValue && opts.HashOf(i) == targetHash)) {
+                return key;
             }
         }
 
